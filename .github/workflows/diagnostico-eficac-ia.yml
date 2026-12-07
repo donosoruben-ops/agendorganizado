@@ -1,16 +1,19 @@
-name: Diagnostico EFICAC-IA
+name: Disponibilidad publica EFICAC-IA
+
 on:
   push:
     branches:
       - codex/diagnostico-eficac-ia-20261207
+
 permissions:
   contents: read
+
 jobs:
   comprobar-servicios:
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
-      - name: Comprobar aplicaciones y disponibilidad
+      - name: Comprobar webs, disponibilidad y perfil retirado
         env:
           PYTHONUNBUFFERED: "1"
         run: |
@@ -18,219 +21,90 @@ jobs:
           import datetime
           import json
           import os
-          import re
-          import time
           import urllib.error
           import urllib.request
 
+          base = "https://us-central1-agendorganizado.cloudfunctions.net/getHuecosDisponibles"
           checks = [
-              ("AgendO", "https://agendorganizado.web.app/", "html"),
-              ("Secretario IA", "https://aag-asistente-apoyo-gestion.web.app/", "html"),
-              ("Validacion del servicio sin perfil", "https://us-central1-agendorganizado.cloudfunctions.net/getHuecosDisponibles", "validation"),
-              ("Perfil antiguo AAG retirado", "https://us-central1-agendorganizado.cloudfunctions.net/getHuecosDisponibles?slug=rubendonosoabogadoaag&dias=1", "retired"),
+              ("Web AgendO", "https://agendorganizado.web.app/", 200, "html"),
+              ("Web Secretario IA", "https://aag-asistente-apoyo-gestion.web.app/", 200, "html"),
+              ("Validacion de solicitud", base, 400, "Falta slug"),
+              ("Perfil antiguo retirado", base + "?slug=rubendonosoabogadoaag&dias=1", 404, "Profesional no encontrado"),
+              ("Disponibilidad EFICAC-IA", base + "?slug=eficac-ia&dias=1", 200, "availability"),
           ]
 
-          rows = []
-          failures = 0
-          for name, url, kind in checks:
+          results = []
+          for name, url, expected_status, expected_content in checks:
               status = None
+              content_type = ""
               body = b""
               detail = ""
-              for attempt in range(2):
-                  try:
-                      request = urllib.request.Request(
-                          url,
-                          headers={"User-Agent": "Eficac-IA-Healthcheck/1.0", "Accept": "application/json,text/html"},
-                      )
-                      with urllib.request.urlopen(request, timeout=25) as response:
-                          status = response.status
-                          body = response.read(2_000_000)
-                          content_type = response.headers.get("Content-Type", "")
-                      break
-                  except urllib.error.HTTPError as error:
-                      status = error.code
-                      body = error.read(500_000)
-                      content_type = error.headers.get("Content-Type", "")
-                      detail = "HTTP " + str(status) + " " + content_type
-                      try:
-                          error_body = json.loads(body)
-                          if isinstance(error_body, dict):
-                              error_value = error_body.get("error") or error_body.get("message")
-                              if isinstance(error_value, str):
-                                  detail += " " + re.sub(r"[\\w.+-]+@[\\w.-]+", "[email]", error_value)[:220]
-                              else:
-                                  detail += " JSON keys=" + ",".join(list(error_body.keys())[:6])
-                      except (ValueError, TypeError):
-                          detail += " respuesta no JSON"
-                      break
-                  except (urllib.error.URLError, TimeoutError) as error:
-                      detail = type(error).__name__
-                      if attempt == 0:
-                          time.sleep(3)
+              try:
+                  request = urllib.request.Request(url, headers={"User-Agent": "Eficac-IA-Healthcheck/1.0"})
+                  with urllib.request.urlopen(request, timeout=25) as response:
+                      status = response.status
+                      content_type = response.headers.get("Content-Type", "")
+                      body = response.read(2_000_000)
+              except urllib.error.HTTPError as error:
+                  status = error.code
+                  content_type = error.headers.get("Content-Type", "")
+                  body = error.read(100_000)
+              except (urllib.error.URLError, TimeoutError) as error:
+                  detail = type(error).__name__
 
-              passed = status == 200
-              if kind == "html" and passed:
-                  text = body.decode("utf-8", errors="replace")
-                  match = re.search(r"<title[^>]*>(.*?)</title>", text, flags=re.I | re.S)
-                  title = re.sub(r"\s+", " ", match.group(1)).strip() if match else ""
-                  valid_html = "html" in content_type.lower() and bool(title)
-                  passed = valid_html
-                  detail = "Pagina HTML con titulo" if valid_html else "Respuesta sin HTML o titulo"
-              elif kind == "availability" and passed:
+              passed = status == expected_status
+              if passed and expected_content == "html":
+                  passed = "html" in content_type.lower() and b"<title" in body.lower()
+                  detail = "HTML disponible" if passed else "HTML incompleto"
+              elif passed:
                   try:
                       data = json.loads(body)
-                      valid = isinstance(data, dict) and isinstance(data.get("huecos"), list)
-                      passed = valid
-                      detail = ("JSON valido con " + str(len(data["huecos"])) + " huecos") if valid else "Respuesta JSON sin estructura de disponibilidad"
                   except (ValueError, TypeError):
-                      passed = False
-                      detail = "Respuesta sin JSON valido"
+                      data = {}
+                  if expected_content == "availability":
+                      professional = data.get("profesional") or {}
+                      slots = data.get("huecos")
+                      passed = (
+                          isinstance(professional, dict)
+                          and professional.get("slug") == "eficac-ia"
+                          and isinstance(slots, list)
+                          and data.get("modo") in ("propio", "google")
+                      )
+                      detail = "modo=" + str(data.get("modo")) + ", huecos=" + str(len(slots) if isinstance(slots, list) else "sin datos")
+                  else:
+                      error_message = data.get("error") or data.get("message") or ""
+                      passed = error_message == expected_content
+                      detail = "Respuesta esperada" if passed else "Respuesta por revisar"
+              elif not detail:
+                  detail = "HTTP inesperado"
 
-              if kind == "validation":
-                  passed = status == 400 and "Falta slug" in detail
-                  if passed:
-                      detail = "El servicio valida la ausencia de slug"
-              elif kind == "retired":
-                  passed = status == 404 and "Profesional no encontrado" in detail
-                  if passed:
-                      detail = "El perfil antiguo ya no existe"
-
-              if not passed:
-                  failures += 1
-              row = {"servicio": name, "http": status, "resultado": "OK" if passed else "REVISAR", "detalle": detail}
-              rows.append(row)
-              print(json.dumps(row, ensure_ascii=False))
+              result = {"servicio": name, "http": status, "resultado": "OK" if passed else "REVISAR", "detalle": detail}
+              results.append(result)
+              print(json.dumps(result, ensure_ascii=False))
 
           summary = [
-              "# Diagnostico EFICAC-IA",
+              "# Disponibilidad publica EFICAC-IA",
               "",
               "Fecha UTC " + datetime.datetime.now(datetime.timezone.utc).isoformat(),
               "",
-              "| Servicio | HTTP | Resultado | Detalle |",
+              "| Comprobacion | HTTP | Resultado | Detalle |",
               "| --- | --- | --- | --- |",
           ]
-          for row in rows:
-              summary.append("| {servicio} | {http} | {resultado} | {detalle} |".format(**row))
+          for result in results:
+              summary.append("| {servicio} | {http} | {resultado} | {detalle} |".format(**result))
           summary.extend([
               "",
-              "Estas comprobaciones consultan direcciones publicas. La prueba del perfil antiguo AAG no acredita la conexion actual de EFICAC-IA.",
-              "Pendientes de comprobacion autenticada: version publicada, reserva nueva y sincronizacion Calendar, estado de WAHA, mensajes de prueba, derivacion y metricas de costos.",
+              "El modo propio utiliza la agenda interna. El modo google consulta huecos de Google Calendar.",
+              "",
+              "Pendientes de comprobacion autenticada",
+              "",
+              "- Publicacion de los ajustes de seguridad.",
+              "- Reserva nueva y comprobacion del evento en Google Calendar.",
+              "- Estado de WAHA y prueba de envio, respuesta y derivacion.",
+              "- Metricas agregadas y recalculo de costos por cliente.",
           ])
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as handle:
               handle.write("\n".join(summary) + "\n")
-          if failures:
+          if any(result["resultado"] != "OK" for result in results):
               raise SystemExit(1)
-          PY
-
-      - name: Identificar rutas publicas y perfil EFICAC-IA
-        run: |
-          python3 - <<'PY'
-          import json
-          import re
-          import urllib.error
-          import urllib.parse
-          import urllib.request
-
-          root = "https://agendorganizado.web.app/"
-          urls = [root, urllib.parse.urljoin(root, "agenda")]
-          documents = []
-          for url in urls:
-              try:
-                  with urllib.request.urlopen(url, timeout=20) as response:
-                      documents.append(response.read(2_000_000).decode("utf-8", "replace"))
-              except (urllib.error.URLError, TimeoutError):
-                  print(json.dumps({"inspeccion": "pagina publica", "estado": "sin acceso"}))
-          assets = set()
-          for document in documents:
-              for src in re.findall(r'<script[^>]+src=["\x27]([^"\x27]+)', document, flags=re.I):
-                  url = urllib.parse.urljoin(root, src)
-                  if urllib.parse.urlparse(url).netloc == "agendorganizado.web.app":
-                      assets.add(url)
-          for url in sorted(assets)[:12]:
-              try:
-                  with urllib.request.urlopen(url, timeout=20) as response:
-                      documents.append(response.read(2_000_000).decode("utf-8", "replace"))
-              except (urllib.error.URLError, TimeoutError):
-                  pass
-          source = "\n".join(documents)
-          endpoints = sorted(set(re.findall(r'https://us-central1-agendorganizado\.cloudfunctions\.net/([A-Za-z][A-Za-z0-9_-]*)', source)))
-          print(json.dumps({"rutas_publicas": endpoints, "scripts_mismo_dominio": len(assets)}, ensure_ascii=False))
-          markers = ["crearReserva", "reservarCita", "getProfesional", "getHuecosDisponibles", "cancelarReserva", "buscarReservasCliente"]
-          excerpts = []
-          for line in source.splitlines():
-              if any(marker in line for marker in markers) and not re.search(r"api.?key|secret|password|access.?token|refresh.?token", line, flags=re.I):
-                  excerpts.append(line.strip()[:350])
-          print(json.dumps({"referencias_reservas": excerpts[:24]}, ensure_ascii=False))
-          callable_names = []
-          for fragment in source.split("httpsCallable(")[1:]:
-              arguments = fragment.partition(")")[0].split(",")
-              if len(arguments) >= 2:
-                  callable_names.append(arguments[1].strip().strip(chr(39) + chr(34)))
-          callable_names = sorted(set(callable_names))
-          print(json.dumps({"funciones_publicas": callable_names}, ensure_ascii=False))
-          booking_lines = source.splitlines()
-          for index, line in enumerate(booking_lines):
-              if "httpsCallable" in line and any(marker in line for marker in ["crearReserva", "cancelarReserva", "getProfesional"]):
-                  excerpt = chr(10).join(booking_lines[max(0, index - 12):index + 28])
-                  if not re.search(r"apiKey|private_key|refreshToken", excerpt):
-                      print(json.dumps({"flujo_publico": excerpt[:6000]}, ensure_ascii=False))
-
-          query = "https://us-central1-agendorganizado.cloudfunctions.net/getHuecosDisponibles?slug=eficac-ia&dias=1"
-          try:
-              with urllib.request.urlopen(query, timeout=25) as response:
-                  data = json.load(response)
-              professional = data.get("profesional")
-              fields = list(professional.keys()) if isinstance(professional, dict) else type(professional).__name__
-              count = len(data.get("huecos", [])) if isinstance(data.get("huecos"), list) else None
-              print(json.dumps({"consulta_alias_empresa": "eficac-ia", "http": 200, "campos": list(data.keys()), "campos_profesional": fields, "cantidad_huecos": count, "modo": data.get("modo"), "profesional": professional, "huecos": data.get("huecos", [])[:3]}, ensure_ascii=False))
-          except urllib.error.HTTPError as error:
-              print(json.dumps({"consulta_alias_empresa": "eficac-ia", "http": error.code, "estado": "alias sin verificar"}, ensure_ascii=False))
-          except (urllib.error.URLError, TimeoutError, ValueError):
-              print(json.dumps({"consulta_alias_empresa": "eficac-ia", "estado": "sin respuesta valida"}, ensure_ascii=False))
-          PY
-
-      - name: Revisar flujos publicos de reserva y demostracion
-        run: |
-          python3 - <<'PY'
-          import json
-          import re
-          import urllib.error
-          import urllib.parse
-          import urllib.request
-
-          for root, pages, markers in [
-              ("https://agendorganizado.web.app/", ["agenda", "reagendar"], ["getNegocioPublico", "modoCliente =", "enviarConfirmacionReservaPropio", "cancelarReserva", "proUid ="]),
-              ("https://aag-asistente-apoyo-gestion.web.app/", [""], ["httpsCallable", "cloudfunctions.net", "a.run.app", "demoChat", "fetch("]),
-          ]:
-              documents = []
-              assets = set()
-              for page in pages:
-                  try:
-                      with urllib.request.urlopen(urllib.parse.urljoin(root, page), timeout=20) as response:
-                          documents.append(response.read(2_000_000).decode("utf-8", "replace"))
-                  except (urllib.error.URLError, TimeoutError):
-                      continue
-              for document in documents:
-                  for src in re.findall(r'<script[^>]+src=["\x27]([^"\x27]+)', document, flags=re.I):
-                      url = urllib.parse.urljoin(root, src)
-                      if urllib.parse.urlparse(url).netloc == urllib.parse.urlparse(root).netloc:
-                          assets.add(url)
-              for url in sorted(assets)[:10]:
-                  try:
-                      with urllib.request.urlopen(url, timeout=20) as response:
-                          documents.append(response.read(2_000_000).decode("utf-8", "replace"))
-                  except (urllib.error.URLError, TimeoutError):
-                      continue
-              print(json.dumps({"aplicacion": root, "archivos_publicos": sorted(urllib.parse.urlparse(url).path for url in assets)}, ensure_ascii=False))
-              lines = chr(10).join(documents).splitlines()
-              count = 0
-              for index, line in enumerate(lines):
-                  if any(marker in line for marker in markers):
-                      excerpt = chr(10).join(lines[max(0, index - 8):index + 23])
-                      if re.search(r"apiKey|private_key|refreshToken|client_secret", excerpt):
-                          continue
-                      print(json.dumps({"aplicacion": root, "flujo": excerpt[:5000]}, ensure_ascii=False))
-                      count += 1
-                      if count >= 12:
-                          break
           PY
