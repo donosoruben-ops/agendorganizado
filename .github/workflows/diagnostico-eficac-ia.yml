@@ -161,12 +161,17 @@ jobs:
               if any(marker in line for marker in markers) and not re.search(r"api.?key|secret|password|access.?token|refresh.?token", line, flags=re.I):
                   excerpts.append(line.strip()[:350])
           print(json.dumps({"referencias_reservas": excerpts[:24]}, ensure_ascii=False))
-          callable_names = sorted(set(re.findall(r"httpsCallable\\([^,]+,\\s*['\\x22]([^'\\x22]+)", source)))
+          callable_names = []
+          for fragment in source.split("httpsCallable(")[1:]:
+              arguments = fragment.partition(")")[0].split(",")
+              if len(arguments) >= 2:
+                  callable_names.append(arguments[1].strip().strip(chr(39) + chr(34)))
+          callable_names = sorted(set(callable_names))
           print(json.dumps({"funciones_publicas": callable_names}, ensure_ascii=False))
           booking_lines = source.splitlines()
           for index, line in enumerate(booking_lines):
               if "httpsCallable" in line and any(marker in line for marker in ["crearReserva", "cancelarReserva", "getProfesional"]):
-                  excerpt = "\\n".join(booking_lines[max(0, index - 12):index + 28])
+                  excerpt = chr(10).join(booking_lines[max(0, index - 12):index + 28])
                   if not re.search(r"apiKey|private_key|refreshToken", excerpt):
                       print(json.dumps({"flujo_publico": excerpt[:6000]}, ensure_ascii=False))
 
