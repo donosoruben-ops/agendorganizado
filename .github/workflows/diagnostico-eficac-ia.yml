@@ -26,6 +26,7 @@ jobs:
           checks = [
               ("AgendO", "https://agendorganizado.web.app/", "html"),
               ("Secretario IA", "https://aag-asistente-apoyo-gestion.web.app/", "html"),
+              ("Validacion del servicio sin perfil", "https://us-central1-agendorganizado.cloudfunctions.net/getHuecosDisponibles", "validation"),
               ("Disponibilidad del perfil antiguo AAG", "https://us-central1-agendorganizado.cloudfunctions.net/getHuecosDisponibles?slug=rubendonosoabogadoaag&dias=1", "availability"),
           ]
 
@@ -50,7 +51,17 @@ jobs:
                       status = error.code
                       body = error.read(500_000)
                       content_type = error.headers.get("Content-Type", "")
-                      detail = "HTTP " + str(status)
+                      detail = "HTTP " + str(status) + " " + content_type
+                      try:
+                          error_body = json.loads(body)
+                          if isinstance(error_body, dict):
+                              error_value = error_body.get("error") or error_body.get("message")
+                              if isinstance(error_value, str):
+                                  detail += " " + re.sub(r"[\\w.+-]+@[\\w.-]+", "[email]", error_value)[:220]
+                              else:
+                                  detail += " JSON keys=" + ",".join(list(error_body.keys())[:6])
+                      except (ValueError, TypeError):
+                          detail += " respuesta no JSON"
                       break
                   except (urllib.error.URLError, TimeoutError) as error:
                       detail = type(error).__name__
