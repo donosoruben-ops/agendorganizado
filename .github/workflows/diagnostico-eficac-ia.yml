@@ -188,3 +188,49 @@ jobs:
           except (urllib.error.URLError, TimeoutError, ValueError):
               print(json.dumps({"consulta_alias_empresa": "eficac-ia", "estado": "sin respuesta valida"}, ensure_ascii=False))
           PY
+
+      - name: Revisar flujos publicos de reserva y demostracion
+        run: |
+          python3 - <<'PY'
+          import json
+          import re
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          for root, pages, markers in [
+              ("https://agendorganizado.web.app/", ["agenda", "reagendar"], ["getNegocioPublico", "modoCliente =", "enviarConfirmacionReservaPropio", "cancelarReserva", "proUid ="]),
+              ("https://aag-asistente-apoyo-gestion.web.app/", [""], ["httpsCallable", "cloudfunctions.net", "a.run.app", "demoChat", "fetch("]),
+          ]:
+              documents = []
+              assets = set()
+              for page in pages:
+                  try:
+                      with urllib.request.urlopen(urllib.parse.urljoin(root, page), timeout=20) as response:
+                          documents.append(response.read(2_000_000).decode("utf-8", "replace"))
+                  except (urllib.error.URLError, TimeoutError):
+                      continue
+              for document in documents:
+                  for src in re.findall(r'<script[^>]+src=["\x27]([^"\x27]+)', document, flags=re.I):
+                      url = urllib.parse.urljoin(root, src)
+                      if urllib.parse.urlparse(url).netloc == urllib.parse.urlparse(root).netloc:
+                          assets.add(url)
+              for url in sorted(assets)[:10]:
+                  try:
+                      with urllib.request.urlopen(url, timeout=20) as response:
+                          documents.append(response.read(2_000_000).decode("utf-8", "replace"))
+                  except (urllib.error.URLError, TimeoutError):
+                      continue
+              print(json.dumps({"aplicacion": root, "archivos_publicos": sorted(urllib.parse.urlparse(url).path for url in assets)}, ensure_ascii=False))
+              lines = chr(10).join(documents).splitlines()
+              count = 0
+              for index, line in enumerate(lines):
+                  if any(marker in line for marker in markers):
+                      excerpt = chr(10).join(lines[max(0, index - 8):index + 23])
+                      if re.search(r"apiKey|private_key|refreshToken|client_secret", excerpt):
+                          continue
+                      print(json.dumps({"aplicacion": root, "flujo": excerpt[:5000]}, ensure_ascii=False))
+                      count += 1
+                      if count >= 12:
+                          break
+          PY
