@@ -27,7 +27,7 @@ jobs:
               ("AgendO", "https://agendorganizado.web.app/", "html"),
               ("Secretario IA", "https://aag-asistente-apoyo-gestion.web.app/", "html"),
               ("Validacion del servicio sin perfil", "https://us-central1-agendorganizado.cloudfunctions.net/getHuecosDisponibles", "validation"),
-              ("Disponibilidad del perfil antiguo AAG", "https://us-central1-agendorganizado.cloudfunctions.net/getHuecosDisponibles?slug=rubendonosoabogadoaag&dias=1", "availability"),
+              ("Perfil antiguo AAG retirado", "https://us-central1-agendorganizado.cloudfunctions.net/getHuecosDisponibles?slug=rubendonosoabogadoaag&dias=1", "retired"),
           ]
 
           rows = []
@@ -85,6 +85,15 @@ jobs:
                   except (ValueError, TypeError):
                       passed = False
                       detail = "Respuesta sin JSON valido"
+
+              if kind == "validation":
+                  passed = status == 400 and "Falta slug" in detail
+                  if passed:
+                      detail = "El servicio valida la ausencia de slug"
+              elif kind == "retired":
+                  passed = status == 404 and "Profesional no encontrado" in detail
+                  if passed:
+                      detail = "El perfil antiguo ya no existe"
 
               if not passed:
                   failures += 1
